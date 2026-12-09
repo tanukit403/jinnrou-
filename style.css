@@ -363,3 +363,14 @@ button:disabled {
   min-width: 34px;
   padding: 6px;
 }
+
+.blackmaster-warning {
+  margin-top: 18px;
+  padding: 14px;
+  color: #ff5555;
+  font-weight: bold;
+  white-space: pre-line;
+  background: rgba(150, 20, 30, 0.12);
+  border: 1px solid #a8323d;
+  border-radius: 8px;
+}

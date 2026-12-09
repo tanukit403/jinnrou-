@@ -22,7 +22,7 @@ const roles = [
   { name: "狂人", faction: "人狼陣営", desc: "人狼陣営です。人狼の襲撃対象になりません。" },
   { name: "サイコキラー", faction: "人狼陣営", desc: "夜に自分の家を訪れたプレイヤーを返り討ちにします。" },
   { name: "工作員", faction: "人狼陣営", desc: "夜に1人を選び、占い師・騎士・ハンターの能力を妨害します。" },
-  { name: "黒幕", faction: "人狼陣営", desc: "占い・霊媒結果は村人。ほかのプレイヤーへの占い結果を50%で偽装します。自身への占い偽装は3回まで。死亡すると生存中の人狼陣営全員を道連れにします。" },
+  { name: "黒幕", faction: "人狼陣営", desc: "占い結果は人狼陣営。夜ごとに未使用の特殊能力を選び、次の夜に発動させます。絶対支配・存在抹消・狂乱の夜を各1回使用できます。死亡すると生存中の人狼陣営全員を道連れにします。" },
   { name: "呪われし者", faction: "人狼陣営", desc: "最初は人狼の仲間として表示されず、襲撃投票にも参加しません。通常の人狼が全滅すると人狼に変化します。" },
 
   // 独立陣営
@@ -69,11 +69,14 @@ let visitors = [];
 
 let nightDeaths = [];
 let executionDeaths = [];
-let pendingInformants = [];
 let publicEvents = [];
 
 let dictatorUses = {};
 let dictatorTargets = {};
+
+// 黒幕の能力管理
+let blackMasterNextAbility = {};
+let blackMasterUsedAbilities = {};
 
 let timerInterval = null;
 let timerSeconds = 300;
@@ -423,7 +426,8 @@ if (counts["バカ"] > 0 && availableVillageDisguises.length === 0) {
       alive: true,
       lover: null,
       martyrQualified: false,
-      revealed: false
+      revealed: false,
+      isCursedWolf: false
     };
   });
 
@@ -442,7 +446,6 @@ if (counts["バカ"] > 0 && availableVillageDisguises.length === 0) {
   gameEnded = false;
 
   hunterUsed = [];
-  pendingInformants = [];
   publicEvents = [];
   dictatorUses = {};
   dictatorTargets = {};
@@ -474,7 +477,7 @@ function showRolePlayer() {
 }
 
 function showRole() {
-   const player = players[currentIndex];
+  const player = players[currentIndex];
 
   const displayRole = player.role === "バカ"
     ? player.shownRole
@@ -492,17 +495,72 @@ function showRole() {
     description += `\nあなたの恋人は ${player.lover} さんです。`;
   }
 
+  // 人狼の仲間表示
   if (player.role === "人狼") {
-  const allies = players
-    .filter(p => p.role === "人狼" && p !== player)
-    .map(p => p.name);
+    const allies = players
+      .filter(p =>
+        p.role === "人狼" &&
+        p !== player &&
+        p.alive
+      )
+      .map(p => p.name);
 
-  description += allies.length
-    ? `\n仲間の人狼：${allies.join("、")} さん`
-    : "\n仲間の人狼はいません。";
-}
+    description += allies.length
+      ? `\n仲間の人狼：${allies.join("、")} さん`
+      : "\n仲間の人狼はいません。";
+  }
 
   $("roleDescription").textContent = description;
+
+  // 人狼に黒幕を知らせる
+  if (player.role === "人狼") {
+    const blackMaster = players.find(
+      p => p.role === "黒幕" && p.alive
+    );
+
+    if (blackMaster) {
+      const warning = document.createElement("div");
+      warning.className = "blackmaster-warning";
+      warning.textContent =
+        `黒幕は${blackMaster.name}さんです。\n守り抜きましょう。さもなければ、あなたも命を落とすことになります。`;
+
+      $("roleDescription").appendChild(warning);
+    }
+  }
+
+  // 黒幕に人狼陣営全員を役職別に表示
+  if (player.role === "黒幕") {
+    const section = document.createElement("div");
+    section.className = "blackmaster-warning";
+
+    const heading = document.createElement("div");
+    heading.textContent = "人狼陣営の仲間";
+    section.appendChild(heading);
+
+    roles
+      .filter(r => r.faction === "人狼陣営")
+      .forEach(roleData => {
+        const members = players.filter(
+          p => p.role === roleData.name && p.alive
+        );
+
+        const item = document.createElement("div");
+        item.style.marginTop = "10px";
+
+        const names = members.map(p =>
+          p === player
+            ? `${p.name}（あなた）`
+            : p.name
+        );
+
+        item.textContent =
+          `${roleData.name}：${names.length ? names.join("、") : "該当者なし"}`;
+
+        section.appendChild(item);
+      });
+
+    $("roleDescription").appendChild(section);
+  }
 
   $("confirmArea").classList.add("hidden");
   $("roleArea").classList.remove("hidden");
@@ -599,6 +657,20 @@ function startNight() {
       Number(a.role === "工作員");
   });
 
+  // 通常の人狼が全滅したら呪われし者が変化
+const livingWolves = livingPlayers().filter(
+  p => p.role === "人狼"
+);
+
+if (livingWolves.length === 0) {
+  livingPlayers()
+    .filter(p => p.role === "呪われし者")
+    .forEach(p => {
+      p.isCursedWolf = true;
+      p.role = "人狼";
+    });
+}
+
   nightIndex = 0;
 
   showGame(
@@ -641,7 +713,7 @@ function hasNightAbility(player) {
   const role = nightAbilityRole(player);
 
   if (role === "人狼") return true;
-  if (["占い師", "騎士", "霊媒師", "工作員"].includes(role)) return true;
+  if (["占い師", "騎士", "コスプレイヤー", "霊媒師", "工作員"].includes(role)) return true;
   if (role === "ハンター" && !hunterUsed.includes(player.name)) return true;
 
   return false;
@@ -698,6 +770,71 @@ function dictatorAction(player) {
   });
 }
 
+// 黒幕
+function blackMasterAction(player) {
+  const abilities = [
+    {
+      id: "absolute",
+      name: "絶対支配",
+      desc: "次の夜、村人陣営全員の役職能力を無効化する。"
+    },
+    {
+      id: "erase",
+      name: "存在抹消",
+      desc: "次の夜、選んだプレイヤーの役職を消し、村人にする。"
+    },
+    {
+      id: "狂乱",
+      name: "狂乱の夜",
+      desc: "次の夜、人狼が自動で2人を襲撃する。"
+    }
+  ];
+
+  const used = blackMasterUsedAbilities[player.name] || [];
+  const available = abilities.filter(a => !used.includes(a.id));
+
+  showGame(
+    `第${dayNumber}夜`,
+    "次の夜に発動させる能力を選んでください。",
+    "BLACK MASTER"
+  );
+
+  const list = document.createElement("div");
+  list.className = "choice-list";
+
+  available.forEach(ability => {
+    const button = document.createElement("button");
+    button.textContent = ability.name;
+
+    button.addEventListener("click", () => {
+      blackMasterNextAbility[player.name] = ability.id;
+
+      if (!blackMasterUsedAbilities[player.name]) {
+        blackMasterUsedAbilities[player.name] = [];
+      }
+
+      blackMasterUsedAbilities[player.name].push(ability.id);
+
+      nextNightPlayer();
+    });
+
+    list.appendChild(button);
+  });
+
+  const skipButton = document.createElement("button");
+  skipButton.textContent = "使わない";
+
+  skipButton.addEventListener("click", () => {
+    blackMasterNextAbility[player.name] = null;
+    suspicionAction(player, nextNightPlayer);
+  });
+
+  list.appendChild(skipButton);
+
+  $("gameContent").innerHTML = "";
+  $("gameContent").appendChild(list);
+}
+
 function showPrivateNightAction(player) {
   showGame(
     `第${dayNumber}夜`,
@@ -705,8 +842,8 @@ function showPrivateNightAction(player) {
     "PRIVATE ACTION"
   );
 
-  // 1夜目は全員、役職行動をせず疑いアンケートだけ行う
-  if (dayNumber === 1) {
+  // 1夜目は黒幕以外、疑いアンケートだけ
+  if (dayNumber === 1 && player.role !== "黒幕") {
     suspicionAction(player, nextNightPlayer);
     return;
   }
@@ -714,10 +851,20 @@ function showPrivateNightAction(player) {
   // 独裁者
   if (player.role === "独裁者") {
     dictatorAction(player);
+
+  // 黒幕
+  } else if (player.role === "黒幕") {
+    blackMasterAction(player);
+
+  // 人狼
   } else if (player.role === "人狼") {
     wolfAction(player);
+
+  // その他の夜能力を持つ役職
   } else if (hasNightAbility(player)) {
     roleAction(player);
+
+  // 能力がない役職
   } else {
     suspicionAction(player, nextNightPlayer);
   }
@@ -796,7 +943,7 @@ function roleAction(player) {
 
   if (role === "占い師") {
     seerAction(player, isBaka);
-  } else if (role === "騎士") {
+   } else if (role === "騎士" || role === "コスプレイヤー") {
     knightAction(player, isBaka);
   } else if (role === "霊媒師") {
     mediumAction(player, isBaka);
@@ -857,18 +1004,24 @@ function seerAction(player, isBaka) {
           "村人です。",
           "独立陣営です。"
         ]);
-      } else if (target.role === "吸血鬼") {
-  result = "吸血鬼です。";
-  seerTargets.push(target.name);
-} else if (target.role === "バカ" || target.role === "狂人") {
-  result = "村人です。";
-} else if (isWolfTeam(target)) {
-  result = "人狼陣営です。";
-} else if (isVillage(target)) {
-  result = "村人陣営です。";
-} else {
-  result = "独立陣営です。";
-}
+      } else {
+        if (target.role === "吸血鬼") {
+        result = "吸血鬼でした。";
+      } else if (
+        target.role === "バカ" ||
+        target.role === "狂人"
+      ) {
+        result = "村人陣営です。";
+      } else if (target.role === "コスプレイヤー") {
+        result = "人狼陣営です。";
+      } else if (isWolfTeam(target)) {
+        result = "人狼陣営です。";
+      } else if (isVillage(target)) {
+        result = "村人陣営です。";
+      } else {
+        result = "独立陣営です。";
+      }
+      }
 
       showGame(
         "占い結果",
@@ -902,12 +1055,14 @@ function knightAction(player, isBaka) {
       recordVisit(player, target);
 
       showGame(
-        "騎士",
-        isBaka
-          ? `${target.name}さんを守ることにしました。`
-          : `${target.name}さんを護衛します。`,
-        "PRIVATE RESULT"
-      );
+      isBaka
+      ? player.shownRole
+      : player.role,
+      isBaka
+    ? `${target.name}さんを守ることにしました。`
+    : `${target.name}さんを護衛します。`,
+    "PRIVATE RESULT"
+);
 
       addButton("次へ", () => finishPlayerNight(player));
     }
@@ -958,11 +1113,11 @@ function mediumAction(player, isBaka) {
           }
 
           // 霊媒師から死亡者の役職へ完全に変化
-          player.role = target.role;
+          player.role = target.role === "バカ"
+            ? "村人"
+            : target.role;
 
-          player.shownRole = player.role === "バカ"
-            ? randomItem(villageDisguises)
-            : null;
+          player.shownRole = null;
 
           showGame(
             "降霊完了",
@@ -1067,6 +1222,14 @@ function killPlayer(player, reason, options = {}) {
     return false;
   }
 
+    // コスプレイヤーは人狼の襲撃を受けない
+  if (
+    player.role === "コスプレイヤー" &&
+    reason === "人狼の襲撃"
+  ) {
+    return false;
+  }
+
   player.alive = false;
 
   const death = {
@@ -1094,9 +1257,19 @@ function killPlayer(player, reason, options = {}) {
     player.martyrQualified = true;
   }
 
-  // 密告者の死亡時能力
-  if (player.role === "密告者") {
-    pendingInformants.push(player);
+    // 黒幕の死亡時能力
+  if (player.role === "黒幕") {
+    const wolfMembers = livingPlayers().filter(
+      p => isWolfTeam(p)
+    );
+
+    wolfMembers.forEach(member => {
+      killPlayer(
+        member,
+        "黒幕の道連れ",
+        { chain: true }
+      );
+    });
   }
 
   // 恋人の後追い
@@ -1179,7 +1352,7 @@ function finishNight() {
     killPlayer(findPlayer(name), "占い");
   });
 
-  // 人狼の襲撃
+    // 人狼の襲撃
   if (
     wolfTarget &&
     wolfTarget.alive &&
@@ -1218,125 +1391,8 @@ function finishNight() {
 
   deathPhase = "none";
 
-  // 密告者の遺言を処理してから朝を迎える
-  processPendingInformants(() => {
-    morningReport(deaths, mostSuspected, maxSuspicion);
-  });
-}
-
-// -------------------------
-// 密告者
-// -------------------------
-
-function processPendingInformants(callback) {
-  if (!pendingInformants.length) {
-    callback();
-    return;
-  }
-
-  const informant = pendingInformants.shift();
-  const candidates = livingPlayers();
-
-  showGame(
-    "密告者の遺言",
-    `${informant.name}さんが最後の密告を残します。`,
-    "LAST WORD"
-  );
-
-  if (!candidates.length) {
-    showInformantEvent(
-      informant,
-      null,
-      null,
-      () => processPendingInformants(callback)
-    );
-
-    return;
-  }
-
-  choosePlayer(
-    "密告する相手を1人選んでください。",
-    candidates,
-    target => {
-      let claim;
-
-      // 50%で失敗。本当の役職を伝えてしまう
-      if (Math.random() < 0.5) {
-        claim = target.role;
-      } else {
-        // 成功時は陣営を逆に伝える
-        claim = isWolfTeam(target)
-          ? "村人"
-          : "人狼";
-      }
-
-      showInformantEvent(
-        informant,
-        target,
-        claim,
-        () => processPendingInformants(callback)
-      );
-    }
-  );
-}
-
-function showInformantEvent(informant, target, claim, callback) {
-  showGame(
-    "密告者の遺言",
-    "",
-    "LAST WORD"
-  );
-
-  const event = document.createElement("div");
-  event.className = "informant-event";
-
-  const label = document.createElement("div");
-  label.className = "event-label";
-  label.textContent = "LAST WORD";
-
-  const role = document.createElement("div");
-  role.className = "informant-role";
-  role.textContent = "密告者";
-
-  const name = document.createElement("div");
-  name.className = "informant-name";
-  name.textContent = `${informant.name}さん`;
-
-  const message = document.createElement("div");
-  message.className = "informant-message";
-
-  const targetName = document.createElement("div");
-  targetName.className = "informant-target";
-
-  const claimText = document.createElement("div");
-  claimText.className = "informant-claim";
-
-  const ending = document.createElement("div");
-  ending.className = "informant-ending";
-
-  if (target && claim) {
-    message.textContent = "最後に、こう言い残しました。";
-    targetName.textContent = `${target.name}さんは`;
-    claimText.textContent = `${claim}だ！`;
-    ending.textContent = "と言い残して死亡しました。";
-  } else {
-    message.textContent = "密告できる相手はいませんでした。";
-    ending.textContent = "と言い残して死亡しました。";
-  }
-
-  event.append(
-    label,
-    role,
-    name,
-    message,
-    targetName,
-    claimText,
-    ending
-  );
-
-  $("gameContent").appendChild(event);
-
-  addButton("密告を公開して次へ", callback);
+  // 朝を迎える
+  morningReport(deaths, mostSuspected, maxSuspicion);
 }
 
 // -------------------------
@@ -1663,35 +1719,33 @@ function processExecution(executed) {
 function afterExecution() {
   deathPhase = "none";
 
-  processPendingInformants(() => {
-    const deaths = executionDeaths.slice();
+  const deaths = executionDeaths.slice();
 
-    showGame(
-      "処刑結果",
-      deaths.length
-        ? deaths.map(d => `${d.name}さんが死亡しました。`).join("\n")
-        : "処刑結果を確定しました。",
-      "EXECUTION RESULT"
-    );
+  showGame(
+    "処刑結果",
+    deaths.length
+      ? deaths.map(d => `${d.name}さんが死亡しました。`).join("\n")
+      : "処刑結果を確定しました。",
+    "EXECUTION RESULT"
+  );
 
-    publicEvents.forEach(eventText => {
-      const event = document.createElement("div");
-      event.className = "public-event";
-      event.textContent = eventText;
+  publicEvents.forEach(eventText => {
+    const event = document.createElement("div");
+    event.className = "public-event";
+    event.textContent = eventText;
 
-      $("gameContent").appendChild(event);
-    });
+    $("gameContent").appendChild(event);
+  });
 
-    addButton("勝敗を確認", () => {
-      const result = checkWinner();
+  addButton("勝敗を確認", () => {
+    const result = checkWinner();
 
-      if (result) {
-        endGame(result);
-      } else {
-        dayNumber++;
-        startNight();
-      }
-    });
+    if (result) {
+      endGame(result);
+    } else {
+      dayNumber++;
+      startNight();
+    }
   });
 }
 
@@ -1717,17 +1771,30 @@ function checkWinner() {
   // 人狼が全滅したら村人陣営の勝利
   let factionWinner = null;
 
-  if (werewolves === 0) {
+  // 生存中の呪われし者を確認
+  const livingCursed = alive.some(
+    p => p.role === "呪われし者"
+  );
+
+if (werewolves === 0 && !livingCursed) {
     factionWinner = "村人陣営の勝利";
   } else if (wolfTeam >= village) {
     factionWinner = "人狼陣営の勝利";
   }
 
-  if (!factionWinner) {
-    return null;
-  }
+if (!factionWinner) {
+  return null;
+}
 
-  const winners = [factionWinner];
+// 独立陣営の勝利は単独勝利
+  if (
+    factionWinner === "吸血鬼の勝利" ||
+    factionWinner === "殉教者の勝利"
+  ) {
+  return [factionWinner];
+}
+
+const winners = [factionWinner];
 
   // 吸血鬼は勝利時に生存していれば同時勝利
   if (alive.some(p => p.role === "吸血鬼")) {

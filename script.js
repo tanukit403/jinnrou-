@@ -14,7 +14,7 @@ const roles = [
   { name: "恋人", faction: "村人陣営", desc: "恋人同士は互いを知っています。片方が死亡すると、もう片方も後を追います。" },
   { name: "ハンター", faction: "村人陣営", desc: "ゲーム中1度だけ、夜に1人を攻撃できます。" },
   { name: "バカ", faction: "村人陣営", desc: "別の村人役職だと思い込んでいますが、能力は正常に働きません。" },
-  { name: "独裁者", faction: "村人陣営", desc: "ゲーム中1度だけ、昼の処刑者を独断で指定できます。" },
+  { name: "独裁者", faction: "村人陣営", desc: "ゲーム中最大3回、昼の処刑者を独断で指定できます。" },
   { name: "コスプレイヤー", faction: "村人陣営", desc: "夜に1人を護衛します。自分自身も守れます。占い結果は人狼陣営で、人狼の襲撃を受けません。" },
 
   // 人狼陣営
@@ -74,9 +74,14 @@ let publicEvents = [];
 let dictatorUses = {};
 let dictatorTargets = {};
 
+let revengerTarget = null;
+let gamblerPrediction = null;
+let zombieInfected = [];
+
 // 黒幕の能力管理
 let blackMasterNextAbility = {};
 let blackMasterUsedAbilities = {};
+let blackMasterActiveAbility = null;
 
 let timerInterval = null;
 let timerSeconds = 300;
@@ -142,6 +147,15 @@ function nightAbilityRole(player) {
 function isBlocked(player) {
   const abilityRole = nightAbilityRole(player);
 
+  // 黒幕の絶対支配
+  if (
+    blackMasterActiveAbility === "absolute" &&
+    isVillage(player)
+  ) {
+    return true;
+  }
+
+  // 工作員の妨害
   return workTargets.includes(player.name) &&
     ["占い師", "騎士", "ハンター"].includes(abilityRole);
 }
@@ -387,11 +401,11 @@ function startGame() {
   )
   .map(role => role.name);
 
-if (counts["バカ"] > 0 && availableVillageDisguises.length === 0) {
-  $("message").textContent =
-    "バカの偽装対象になる村人役職を1人以上設定してください。";
-  return;
-}
+  if (counts["バカ"] > 0 && availableVillageDisguises.length === 0) {
+    $("message").textContent =
+      "バカの偽装対象になる村人役職を1人以上設定してください。";
+    return;
+  }
 
   if (deck.length > names.length) {
     $("message").textContent = "役職の人数が参加人数を超えています。";
@@ -449,6 +463,13 @@ if (counts["バカ"] > 0 && availableVillageDisguises.length === 0) {
   publicEvents = [];
   dictatorUses = {};
   dictatorTargets = {};
+
+  revengerTarget = null;
+  gamblerPrediction = null;
+  zombieInfected = [];
+
+  blackMasterNextAbility = {};
+  blackMasterUsedAbilities = {};
 
   setupScreen.classList.add("hidden");
   gameScreen.classList.add("hidden");
@@ -649,6 +670,20 @@ function startNight() {
 
   deathPhase = "night";
 
+    // 黒幕の予約能力を発動
+  blackMasterActiveAbility = null;
+
+  const blackMaster = livingPlayers().find(
+    p => p.role === "黒幕"
+  );
+
+  if (blackMaster) {
+    blackMasterActiveAbility =
+      blackMasterNextAbility[blackMaster.name] || null;
+
+    blackMasterNextAbility[blackMaster.name] = null;
+  }
+
   nightOrder = shuffle(livingPlayers().slice());
 
   // 工作員を先に行動させる
@@ -662,14 +697,14 @@ const livingWolves = livingPlayers().filter(
   p => p.role === "人狼"
 );
 
-if (livingWolves.length === 0) {
+  if (livingWolves.length === 0) {
   livingPlayers()
     .filter(p => p.role === "呪われし者")
     .forEach(p => {
       p.isCursedWolf = true;
       p.role = "人狼";
     });
-}
+  }
 
   nightIndex = 0;
 
@@ -713,8 +748,26 @@ function hasNightAbility(player) {
   const role = nightAbilityRole(player);
 
   if (role === "人狼") return true;
-  if (["占い師", "騎士", "コスプレイヤー", "霊媒師", "工作員"].includes(role)) return true;
-  if (role === "ハンター" && !hunterUsed.includes(player.name)) return true;
+
+  if (
+    player.role === "復讐者" &&
+    dayNumber === 1
+  ) return true;
+
+  if (
+    player.role === "ギャンブラー" &&
+    dayNumber === 1
+  ) return true;
+
+  if (player.role === "ゾンビ") return true;
+
+  if (
+    ["占い師", "騎士", "コスプレイヤー", "霊媒師", "工作員"].includes(role)
+  ) return true;
+
+  if (role === "ハンター" && !hunterUsed.includes(player.name)) {
+    return true;
+  }
 
   return false;
 }
@@ -772,26 +825,69 @@ function dictatorAction(player) {
 
 // 黒幕
 function blackMasterAction(player) {
+
+  // 存在抹消が今夜発動している場合
+  if (blackMasterActiveAbility === "erase") {
+    const candidates = livingPlayers().filter(
+      p => p !== player
+    );
+
+    if (!candidates.length) {
+      showBlackMasterChoices(player);
+      return;
+    }
+
+    choosePlayer(
+      "存在を抹消するプレイヤーを選んでください。",
+      candidates,
+      target => {
+        target.role = "村人";
+        target.shownRole = null;
+
+        showGame(
+          "存在抹消",
+          `${target.name}さんの役職を村人に変更しました。`,
+          "BLACK MASTER"
+        );
+
+        addButton("次へ", () => {
+          showBlackMasterChoices(player);
+        });
+      }
+    );
+
+    return;
+  }
+
+  showBlackMasterChoices(player);
+}
+
+// 次の夜に発動する能力を選択
+function showBlackMasterChoices(player) {
   const abilities = [
     {
       id: "absolute",
-      name: "絶対支配",
-      desc: "次の夜、村人陣営全員の役職能力を無効化する。"
+      name: "絶対支配"
     },
     {
       id: "erase",
-      name: "存在抹消",
-      desc: "次の夜、選んだプレイヤーの役職を消し、村人にする。"
+      name: "存在抹消"
     },
     {
       id: "狂乱",
-      name: "狂乱の夜",
-      desc: "次の夜、人狼が自動で2人を襲撃する。"
+      name: "狂乱の夜"
     }
   ];
 
   const used = blackMasterUsedAbilities[player.name] || [];
-  const available = abilities.filter(a => !used.includes(a.id));
+  const available = abilities.filter(
+    a => !used.includes(a.id)
+  );
+
+  if (!available.length) {
+    suspicionAction(player, nextNightPlayer);
+    return;
+  }
 
   showGame(
     `第${dayNumber}夜`,
@@ -842,8 +938,14 @@ function showPrivateNightAction(player) {
     "PRIVATE ACTION"
   );
 
-  // 1夜目は黒幕以外、疑いアンケートだけ
-  if (dayNumber === 1 && player.role !== "黒幕") {
+  // 1夜目は黒幕と復讐者以外、疑いアンケートだけ
+  if (
+    dayNumber === 1 &&
+    player.role !== "黒幕" &&
+    player.role !== "復讐者" &&
+    player.role !== "ギャンブラー" &&
+    player.role !== "ゾンビ"
+  ) {
     suspicionAction(player, nextNightPlayer);
     return;
   }
@@ -898,7 +1000,8 @@ function suspicionAction(player, callback) {
 function wolfAction(player) {
   const candidates = livingPlayers().filter(p =>
     p.role !== "人狼" &&
-    p.role !== "狂人"
+    p.role !== "狂人" &&
+    p.role !== "黒幕"
   );
 
   if (!candidates.length) {
@@ -906,6 +1009,45 @@ function wolfAction(player) {
     return;
   }
 
+  // 狂乱の夜は2人選択
+  if (blackMasterActiveAbility === "狂乱") {
+    if (candidates.length < 2) {
+      finishPlayerNight(player);
+      return;
+    }
+
+    choosePlayer(
+      "1人目の襲撃先を選んでください。",
+      candidates,
+      firstTarget => {
+        const secondCandidates = candidates.filter(
+          p => p !== firstTarget
+        );
+
+        choosePlayer(
+          "2人目の襲撃先を選んでください。",
+          secondCandidates,
+          secondTarget => {
+            wolfVotes.push({
+              voter: player.name,
+              target: firstTarget.name
+            });
+
+            wolfVotes.push({
+              voter: player.name,
+              target: secondTarget.name
+            });
+
+            finishPlayerNight(player);
+          }
+        );
+      }
+    );
+
+    return;
+  }
+
+  // 通常の夜は1人選択
   choosePlayer(
     "襲撃する相手を選んでください。",
     candidates,
@@ -923,9 +1065,14 @@ function wolfAction(player) {
 // 役職別行動
 function roleAction(player) {
   if (isBlocked(player)) {
+    const message =
+      blackMasterActiveAbility === "absolute" && isVillage(player)
+        ? "黒幕の絶対支配によって、今夜の能力が無効化されました。"
+        : "工作員によって、今夜の能力が妨害されました。";
+
     showGame(
       "能力妨害",
-      "工作員によって、今夜の能力が妨害されました。",
+      message,
       "PRIVATE RESULT"
     );
 
@@ -935,6 +1082,21 @@ function roleAction(player) {
 
   if (player.role === "工作員") {
     workAgentAction(player);
+    return;
+  }
+
+  if (player.role === "復讐者" && dayNumber === 1) {
+    revengerAction(player);
+    return;
+  }
+
+  if (player.role === "ゾンビ") {
+    zombieAction(player);
+    return;
+  }
+
+  if (player.role === "ギャンブラー" && dayNumber === 1) {
+    gamblerAction(player);
     return;
   }
 
@@ -977,6 +1139,106 @@ function workAgentAction(player) {
       );
 
       addButton("次へ", () => finishPlayerNight(player));
+    }
+  );
+}
+
+// 復讐者
+function revengerAction(player) {
+  const candidates = livingPlayers().filter(p => p !== player);
+
+  if (!candidates.length) {
+    finishPlayerNight(player);
+    return;
+  }
+
+  choosePlayer(
+    "復讐対象を1人選んでください。",
+    candidates,
+    target => {
+      revengerTarget = target.name;
+      recordVisit(player, target);
+
+      showGame(
+        "復讐者",
+        `${target.name}さんを復讐対象に選びました。`,
+        "PRIVATE RESULT"
+      );
+
+      addButton("確認して次へ", () => finishPlayerNight(player));
+    }
+  );
+}
+
+// ギャンブラー
+function gamblerAction(player) {
+  showGame(
+    "ギャンブラー",
+    "勝利すると予想する陣営を選んでください。",
+    "PRIVATE ACTION"
+  );
+
+  addButton("村人陣営", () => {
+    gamblerPrediction = "村人陣営";
+    showGame(
+      "予想完了",
+      "村人陣営の勝利に賭けました。",
+      "PRIVATE RESULT"
+    );
+    addButton("確認して次へ", () => finishPlayerNight(player));
+  });
+
+  addButton("人狼陣営", () => {
+    gamblerPrediction = "人狼陣営";
+    showGame(
+      "予想完了",
+      "人狼陣営の勝利に賭けました。",
+      "PRIVATE RESULT"
+    );
+    addButton("確認して次へ", () => finishPlayerNight(player));
+  });
+}
+
+// ゾンビ
+function zombieAction(player) {
+  // ゾンビ以外の未感染の生存者を候補にする
+  const candidates = livingPlayers().filter(
+    p =>
+      p.role !== "ゾンビ" &&
+      !zombieInfected.includes(p.name)
+  );
+
+  if (!candidates.length) {
+    finishPlayerNight(player);
+    return;
+  }
+
+  choosePlayer(
+    "感染させる相手を1人選んでください。",
+    candidates,
+    target => {
+      zombieInfected.push(target.name);
+
+      // ゾンビ以外の生存者を確認
+      const survivors = livingPlayers().filter(
+        p => p.role !== "ゾンビ"
+      );
+
+      // 全員感染したらゾンビ陣営の勝利
+      if (
+        survivors.every(p => zombieInfected.includes(p.name))
+      ) {
+        endGame(["ゾンビの勝利"]);
+        return;
+      }
+
+      showGame(
+        "ゾンビ",
+        `${target.name}さんを感染させました。`,
+        "PRIVATE RESULT"
+      );
+
+      addButton("確認して次へ", () => finishPlayerNight(player));
     }
   );
 }
@@ -1028,6 +1290,11 @@ function seerAction(player, isBaka) {
         `${target.name}さんの結果：${result}`,
         "PRIVATE RESULT"
       );
+
+      // 吸血鬼は占われると死亡する
+      if (!isBaka && target.role === "吸血鬼") {
+        killPlayer(target, "占い");
+      }
 
       addButton("確認して次へ", () => finishPlayerNight(player));
     }
@@ -1293,34 +1560,80 @@ function killPlayer(player, reason, options = {}) {
 // -------------------------
 
 function finishNight() {
-  // 人狼の最多投票先を決める
-  let wolfTarget = null;
+
+    // ハンターの攻撃（サイコキラーへの攻撃は後回し）
+  hunterAttacks.forEach(attack => {
+    const target = findPlayer(attack.target);
+
+    if (
+      target &&
+      target.alive &&
+      target.role !== "サイコキラー" &&
+      !protectionTargets.includes(target.name)
+    ) {
+      killPlayer(target, "ハンターの襲撃");
+    }
+  });
+
+  // 人狼の襲撃先を決める
+  let wolfTargets = [];
 
   if (wolfVotes.length) {
     const tally = {};
 
     wolfVotes.forEach(vote => {
+      const voter = findPlayer(vote.voter);
+
+      if (!voter || !voter.alive) return;
+
       tally[vote.target] = (tally[vote.target] || 0) + 1;
     });
 
-    const max = Math.max(...Object.values(tally));
+    const ranked = Object.entries(tally)
+      .sort((a, b) => b[1] - a[1]);
 
-    const tied = Object.keys(tally)
-      .filter(name => tally[name] === max);
+    const targetCount =
+      blackMasterActiveAbility === "狂乱" ? 2 : 1;
 
-    wolfTarget = findPlayer(
-      randomItem(tied)
-    );
+    while (wolfTargets.length < targetCount && ranked.length) {
+      const max = ranked[0][1];
 
-    // 実際に襲撃先に選ばれた相手への投票者が訪問者になる
-    wolfVotes
-      .filter(vote => vote.target === wolfTarget.name)
-      .forEach(vote => {
-        visitors.push({
-          visitor: vote.voter,
-          target: wolfTarget.name
+      const tied = ranked.filter(
+        entry => entry[1] === max
+      );
+
+      const selected = randomItem(tied);
+      const target = findPlayer(selected[0]);
+
+      if (target) {
+        wolfTargets.push(target);
+      }
+
+      const index = ranked.findIndex(
+        entry => entry[0] === selected[0]
+      );
+
+      ranked.splice(index, 1);
+    }
+
+    // 襲撃先への投票者を訪問者として記録
+    wolfTargets.forEach(target => {
+      wolfVotes
+        .filter(vote => {
+          const voter = findPlayer(vote.voter);
+          return (
+            vote.target === target.name &&
+            voter &&
+            voter.alive
+          );
+        })
+        .forEach(vote => {
+          visitors.push({
+            visitor: vote.voter,
+            target: target.name
+          });
         });
-      });
+    });
   }
 
   // サイコキラーへの訪問者を返り討ちにする
@@ -1329,9 +1642,15 @@ function finishNight() {
   );
 
   psychos.forEach(psycho => {
-    const attackers = visitors.filter(
-      visit => visit.target === psycho.name
-    );
+    const attackers = visitors.filter(visit => {
+      const visitor = findPlayer(visit.visitor);
+
+      return (
+        visit.target === psycho.name &&
+        visitor &&
+        visitor.alive
+      );
+    });
 
     const alreadyKilled = new Set();
 
@@ -1347,30 +1666,40 @@ function finishNight() {
     });
   });
 
+  // サイコキラーへのハンター攻撃
+  // 反撃でハンターが死亡していたら攻撃は不成立
+  hunterAttacks
+    .filter(attack => {
+      const target = findPlayer(attack.target);
+      return target && target.role === "サイコキラー";
+    })
+    .forEach(attack => {
+      const hunter = findPlayer(attack.hunter);
+      const target = findPlayer(attack.target);
+
+      if (
+        hunter &&
+        hunter.alive &&
+        target &&
+        target.alive &&
+        !protectionTargets.includes(target.name)
+      ) {
+        killPlayer(target, "ハンターの襲撃");
+      }
+    });
+
   // 占いによる吸血鬼の死亡
   seerTargets.forEach(name => {
     killPlayer(findPlayer(name), "占い");
   });
 
-    // 人狼の襲撃
-  if (
-    wolfTarget &&
-    wolfTarget.alive &&
-    !protectionTargets.includes(wolfTarget.name)
-  ) {
-    killPlayer(wolfTarget, "人狼の襲撃");
-  }
-
-  // ハンターの攻撃
-  hunterAttacks.forEach(attack => {
-    const target = findPlayer(attack.target);
-
+  // 人狼の襲撃
+  wolfTargets.forEach(target => {
     if (
-      target &&
       target.alive &&
       !protectionTargets.includes(target.name)
     ) {
-      killPlayer(target, "ハンターの襲撃");
+      killPlayer(target, "人狼の襲撃");
     }
   });
 
@@ -1776,6 +2105,21 @@ function checkWinner() {
     p => p.role === "呪われし者"
   );
 
+  // 復讐者は復讐対象が死亡すると単独勝利
+  const revenger = alive.find(
+    p => p.role === "復讐者"
+  );
+
+  if (
+    revenger &&
+    revengerTarget &&
+    players.some(
+      p => p.name === revengerTarget && !p.alive
+    )
+  ) {
+    return ["復讐者の勝利"];
+  }
+
 if (werewolves === 0 && !livingCursed) {
     factionWinner = "村人陣営の勝利";
   } else if (wolfTeam >= village) {
@@ -1786,31 +2130,29 @@ if (!factionWinner) {
   return null;
 }
 
-// 独立陣営の勝利は単独勝利
-  if (
-    factionWinner === "吸血鬼の勝利" ||
-    factionWinner === "殉教者の勝利"
-  ) {
-  return [factionWinner];
+// ギャンブラーは予想した陣営が勝利すると単独勝利
+if (
+  gamblerPrediction &&
+  factionWinner === `${gamblerPrediction}の勝利`
+) {
+  return ["ギャンブラーの勝利"];
 }
 
-const winners = [factionWinner];
+// 吸血鬼は生存していれば単独勝利
+if (alive.some(p => p.role === "吸血鬼")) {
+  return ["吸血鬼の勝利"];
+}
 
-  // 吸血鬼は勝利時に生存していれば同時勝利
-  if (alive.some(p => p.role === "吸血鬼")) {
-    winners.push("吸血鬼の勝利");
-  }
+// 殉教者は条件を満たして死亡していれば単独勝利
+if (players.some(
+  p => p.role === "殉教者" &&
+    !p.alive &&
+    p.martyrQualified
+)) {
+  return ["殉教者の勝利"];
+}
 
-  // 殉教者は指定された死因で死亡していれば同時勝利
-  if (players.some(
-    p => p.role === "殉教者" &&
-      !p.alive &&
-      p.martyrQualified
-  )) {
-    winners.push("殉教者の勝利");
-  }
-
-  return winners;
+return [factionWinner];
 }
 
 // -------------------------
@@ -1834,6 +2176,10 @@ function endGame(winners) {
     row.className = "player-result";
 
     let roleText = player.role;
+
+    if (zombieInfected.includes(player.name)) {
+      roleText += "：感染";
+    }
 
     if (player.role === "バカ") {
       roleText += `（偽装役職：${player.shownRole}）`;
